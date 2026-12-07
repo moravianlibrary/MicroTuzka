@@ -1,0 +1,18 @@
+Model License
+=============
+
+The detector, recognizer, and vocabulary artifacts in this directory are
+licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+International License (CC BY-NC-SA 4.0).
+
+You may share and adapt these artifacts under the terms of CC BY-NC-SA 4.0,
+provided that you give appropriate credit, do not use them for commercial
+purposes, and distribute adaptations under the same license.
+
+License text:
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Suggested attribution:
+
+  MicroTuzka OCR models, developed by Filip Bím and Martina Dvořáková from the
+  Moravian Library in Brno, licensed under CC BY-NC-SA 4.0.
