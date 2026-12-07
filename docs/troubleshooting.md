@@ -12,6 +12,8 @@ The table below covers what is specific to MicroTuzka.
 | Rotated scan reads as garbage | MicroTuzka does not detect orientation. Rotate the page first, or use TuzkaOCR. |
 | Mastheads or decorative lettering are missed | Display type is a known weak spot. |
 | Handwriting, kramarky, show-through, low contrast | Out of scope; use TuzkaOCR. |
+| Faded or streaked scan gives missing lines or mixed-up columns | MicroTuzka works best on clean, evenly printed pages and does not correct contrast. Rescan, or use TuzkaOCR. |
+| Newspaper advert page is read in an odd order | Dense advert layouts are a known weak spot; running text and front pages are read more reliably. |
 | A very long line is cut | Line crops wider than 3,400 pixels are split at gaps; a word may cross a split. |
 
 ## ALTO and NDK validation

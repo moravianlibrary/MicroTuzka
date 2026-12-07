@@ -5,6 +5,7 @@ import numpy as np
 
 from .postprocess import (Region, TextLine, _baseline_to_polygon_normal,
                           _region_hull)
+from .core_decode import _split_bridging_lines
 from .reading_order import reorder_page
 
 TRIGGER = 4.0
@@ -278,7 +279,7 @@ def apply_probe_large_text(fine_regions, probe_regions, probe_to_main, gray, map
     selected = _select(candidates, fine, med, gray, glyphs)
     if not selected:
         return fine_regions
-    drop, replacement_regions = set(), []
+    drop, replacement_lines = set(), []
     for candidate, x0, x1, inside in selected:
         drop.update(id(fine[index]) for index in inside)
         asc = candidate.heights[0] * (1 + ASC_PAD)
@@ -289,13 +290,24 @@ def apply_probe_large_text(fine_regions, probe_regions, probe_to_main, gray, map
         line = TextLine(baseline=baseline,
                         polygon=[(int(x), int(y)) for x, y in _poly(baseline, asc, desc)],
                         heights=(asc, desc), large=True)
-        replacement_regions.append(Region(lines=[line], polygon=_region_hull([line])))
+        replacement_lines.append(line)
     kept_regions = []
     for region in fine_regions:
         lines = [line for line in region.lines if id(line) not in drop]
         if lines:
             kept_regions.append(region if len(lines) == len(region.lines)
                                 else Region(lines=lines, polygon=_region_hull(lines)))
+    page = np.asarray(gray)
+    if page.ndim == 3:
+        page = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+    _, ink = cv2.threshold(np.clip(page, 0, 255).astype(np.uint8), 0, 1,
+                           cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    replacement_lines = _split_bridging_lines(
+        replacement_lines, ink,
+        context=[line for region in kept_regions for line in region.lines],
+        min_height=0.25)
+    replacement_regions = [Region(lines=[line], polygon=_region_hull([line]))
+                           for line in replacement_lines]
     return reorder_page(kept_regions + replacement_regions,
                         np.maximum(maps[:, :, 4], 0), gray)
 

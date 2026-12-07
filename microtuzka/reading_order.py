@@ -22,6 +22,8 @@ ORPHAN_ALIGN = 0.6
 ORPHAN_LH = (0.8, 1.25)
 INDENT = 0.3
 LARGE = 3.0
+LOOSE_SHARE = 0.03
+LOOSE_MIN_LINES = 20
 
 
 def hull(lines):
@@ -257,6 +259,15 @@ class _Page:
             sx = min(SHRINK * self.lh, 0.25 * (x1 - x0))
             sy = min(SHRINK_Y * rlh, 0.25 * (y1 - y0))
             self.sbox.append((x0 + sx, y0 + sy, x1 - sx, y1 - sy))
+        self.line_spans = []
+        for r in regions:
+            spans = []
+            for ln in r.lines:
+                xs = [p[0] for p in ln.baseline]
+                x0, x1 = float(min(xs)), float(max(xs))
+                sx = min(SHRINK * self.lh, 0.25 * (x1 - x0))
+                spans.append((x0 + sx, x1 - sx))
+            self.line_spans.append(spans)
         self.rules = rules
         self.text_page = self.body_fraction(range(len(regions))) >= TEXT_PAGE
 
@@ -270,7 +281,29 @@ class _Page:
 
     def xgaps(self, S):
         b = [self.sbox[i] for i in S]
-        return _gaps([(v[0], v[2]) for v in b], min(v[0] for v in b), max(v[2] for v in b))
+        gaps = _gaps([(v[0], v[2]) for v in b], min(v[0] for v in b), max(v[2] for v in b))
+        return gaps or self.loose_xgaps(S)
+
+    def loose_xgaps(self, S):
+        spans = [span for i in S for span in self.line_spans[i]]
+        if len(spans) < LOOSE_MIN_LINES:
+            return []
+        low = int(np.floor(min(span[0] for span in spans)))
+        high = int(np.ceil(max(span[1] for span in spans))) + 1
+        steps = np.zeros(high - low + 1, dtype=np.int32)
+        for start, end in spans:
+            steps[int(start) - low] += 1
+            steps[int(np.ceil(end)) - low] -= 1
+        cover = np.cumsum(steps)[:-1]
+        tolerance = max(1, int(LOOSE_SHARE * len(spans)))
+        dense = cover >= 3 * tolerance + 2
+        if not dense.any():
+            return []
+        sparse = cover <= tolerance
+        starts = np.flatnonzero(sparse & ~np.r_[False, sparse[:-1]])
+        ends = np.flatnonzero(sparse & ~np.r_[sparse[1:], False]) + 1
+        return [(float(low + start), float(low + end)) for start, end in zip(starts, ends)
+                if dense[:start].any() and dense[end:].any()]
 
     def split_y(self, S, cuts):
         groups = [[] for _ in range(len(cuts) + 1)]
@@ -537,6 +570,46 @@ def attach_orphans(regions, rules=()):
     return [r for i, r in enumerate(regions) if i not in absorbed]
 
 
+def split_at_rules(regions, rules):
+    out = []
+    for region in regions:
+        parts = [list(region.lines)]
+        if len(region.lines) >= 2 and rules:
+            xs = [p[0] for ln in region.lines for p in ln.baseline]
+            x0, x1 = float(min(xs)), float(max(xs))
+            for ry, rx0, rx1 in sorted(rules):
+                if min(rx1, x1) - max(rx0, x0) < RULE_SPAN * (x1 - x0):
+                    continue
+                next_parts = []
+                for lines in parts:
+                    above, below, blocked = [], [], False
+                    for ln in lines:
+                        top, bottom = _line_band(ln)
+                        if bottom <= ry:
+                            above.append(ln)
+                        elif top >= ry:
+                            below.append(ln)
+                        elif (max(p[0] for p in ln.baseline) -
+                              min(p[0] for p in ln.baseline)) > 2.0 * _lh(ln):
+                            blocked = True
+                            break
+                        elif 0.5 * (top + bottom) <= ry:
+                            above.append(ln)
+                        else:
+                            below.append(ln)
+                    if blocked or not above or not below:
+                        next_parts.append(lines)
+                    else:
+                        next_parts.extend((above, below))
+                parts = next_parts
+        if len(parts) == 1:
+            out.append(region)
+            continue
+        for lines in parts:
+            out.append(type(region)(lines=lines, polygon=hull(lines)))
+    return out
+
+
 def _rule_between(sa, sb, rules):
     for ry, rx0, rx1 in rules:
         if sa["ys"][-1] < ry < sb["ys"][0] and min(rx1, sb["x1"]) - max(rx0, sb["x0"]) > 0:
@@ -575,6 +648,7 @@ def order_page(regions, sep_map, page_gray=None):
     lh = float(np.median(lhs)) if lhs else 10.0
     variants = detect_rules_variants(sep_map, lh, gray,
                                      (RULE_CHAIN_DX, RULE_GUTTER_DX))
+    regions = split_at_rules(regions, variants[RULE_CHAIN_DX])
     regions = attach_orphans(regions, variants[RULE_CHAIN_DX])
     text = _Page(regions, []).text_page
     ordering_rules = variants[RULE_GUTTER_DX if text else RULE_CHAIN_DX]

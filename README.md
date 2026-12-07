@@ -9,6 +9,10 @@ TuzkaOCR's, so a client can switch by changing the base URL.
 It does not detect page orientation, fix contrast, filter non-text regions, or read
 handwriting. Use TuzkaOCR for those.
 
+It works best on clean, evenly printed scans. Faded, streaked or low-contrast pages lose
+lines and can come out in the wrong reading order, and dense advert pages are read less
+reliably than running text.
+
 Documentation: <https://moravianlibrary.github.io/MicroTuzka/>
 
 ## Quick start

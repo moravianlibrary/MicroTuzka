@@ -11,6 +11,7 @@ from .postprocess import (Region, TextLine, _assemble_regions,
 
 CORE_THRESHOLD = 0.5
 CORE_SHRINK_FRACTION = 0.15
+GUTTER_MAX_CROSSING = 0.85
 
 
 def _component_tracks(component_shape: tuple[int, int], ys: np.ndarray, xs: np.ndarray,
@@ -167,7 +168,18 @@ def _page_gutters(maps: np.ndarray, page_gray: np.ndarray,
     for item in compact:
         if all(abs(item[0] - old[0]) >= min_separation for old in selected):
             selected.append(item)
-    return sorted([(item[0], item[3], item[4]) for item in selected]), ink
+    core = maps[:, :, 0] > CORE_THRESHOLD
+    reach = max(1, int(round(line_height)))
+    kept = []
+    for item in selected:
+        left = max(0, int(item[3]) - 1)
+        right = min(width - 1, int(item[4]) + 1)
+        flanked = (core[:, max(0, left - reach):left].any(axis=1) &
+                   core[:, right + 1:right + 1 + reach].any(axis=1))
+        crossing = core[:, left:right + 1].all(axis=1) & flanked
+        if crossing.sum() <= GUTTER_MAX_CROSSING * flanked.sum():
+            kept.append(item)
+    return sorted([(item[0], item[3], item[4]) for item in kept]), ink
 
 
 def core_gutter_centers(maps: np.ndarray, page_gray: np.ndarray = None) -> list[float]:
@@ -226,7 +238,7 @@ def _local_gap_center(ink: np.ndarray, gy0: int, gy1: int, center: float,
     if x1 - x0 < 3:
         return None
     blank = ink[gy0:gy1, x0:x1].mean(axis=0) <= 0.04
-    min_run = max(3, int(round(0.2 * line_height)))
+    min_run = max(3, int(0.2 * line_height))
     starts = np.flatnonzero(blank & ~np.r_[False, blank[:-1]])
     ends = np.flatnonzero(blank & ~np.r_[blank[1:], False]) + 1
     runs = [(x0 + 0.5 * (start + end), end - start)
@@ -470,6 +482,121 @@ def extract_core_lines(maps: np.ndarray, page_gray: np.ndarray = None,
     return lines
 
 
+BRIDGE_REACH = 6.0
+BRIDGE_ALIGN = 0.5
+BRIDGE_GAP = 1.2
+BRIDGE_MIN_SUPPORT = 2
+BRIDGE_MIN_HEIGHT = 0.6
+BRIDGE_ONE_SIDE_SUPPORT = 3
+
+
+def _cut_line(line: TextLine, cuts: list[float]) -> list[TextLine]:
+    xs = np.asarray([point[0] for point in line.baseline], dtype=np.float64)
+    ys = np.asarray([point[1] for point in line.baseline], dtype=np.float64)
+    asc, desc = line.heights
+    line_height = max(2.0, asc + desc)
+    edges = [float(xs.min())] + sorted(cuts) + [float(xs.max())]
+    parts = []
+    for index, (start, end) in enumerate(zip(edges[:-1], edges[1:])):
+        low = start if index == 0 else start + 0.15 * line_height
+        high = end if index == len(edges) - 2 else end - 0.15 * line_height
+        if high - low < line_height:
+            continue
+        count = max(2, min(10, int((high - low) / (2.0 * line_height)) + 2))
+        px = np.linspace(low, high, count)
+        py = np.interp(px, xs, ys)
+        baseline = [(int(np.rint(x)), int(np.rint(y))) for x, y in zip(px, py)]
+        polygon = _baseline_to_polygon_normal(baseline, asc, desc, min_asc=1.0, min_desc=1.0)
+        parts.append(TextLine(baseline=baseline, polygon=polygon, heights=(asc, desc),
+                              large=line.large))
+    return parts or [line]
+
+
+def _band_density(ink: np.ndarray, line: TextLine, x0: int, x1: int) -> np.ndarray:
+    xs = np.asarray([point[0] for point in line.baseline], dtype=np.float64)
+    ys = np.asarray([point[1] for point in line.baseline], dtype=np.float64)
+    asc, desc = line.heights
+    columns = np.arange(x0, x1 + 1)
+    offsets = np.arange(-int(0.8 * asc), int(0.4 * desc) + 1)
+    rows = np.rint(np.interp(columns, xs, ys))[None, :].astype(np.int64) + offsets[:, None]
+    rows = np.clip(rows, 0, ink.shape[0] - 1)
+    return ink[rows, np.clip(columns, 0, ink.shape[1] - 1)[None, :]].mean(axis=0)
+
+
+def _gap_cut(ink: np.ndarray | None, line: TextLine, low: float, high: float) -> float | None:
+    if ink is None:
+        return 0.5 * (low + high)
+    x0, x1 = int(np.floor(low)), int(np.ceil(high))
+    if x1 <= x0:
+        return None
+    blank = _band_density(ink, line, x0, x1) <= 0.08
+    starts = np.flatnonzero(blank & ~np.r_[False, blank[:-1]])
+    ends = np.flatnonzero(blank & ~np.r_[blank[1:], False]) + 1
+    if not starts.size:
+        return None
+    widest = int(np.argmax(ends - starts))
+    return float(x0 + 0.5 * (starts[widest] + ends[widest] - 1))
+
+
+def _split_bridging_lines(lines: list[TextLine], ink: np.ndarray | None,
+                          context: list[TextLine] | None = None,
+                          min_height: float | None = None) -> list[TextLine]:
+    if min_height is None:
+        min_height = BRIDGE_MIN_HEIGHT
+    targets = len(lines)
+    lines = list(lines) + list(context or ())
+    if len(lines) < 5:
+        return lines[:targets]
+    x0 = np.asarray([min(p[0] for p in line.baseline) for line in lines], dtype=np.float64)
+    x1 = np.asarray([max(p[0] for p in line.baseline) for line in lines], dtype=np.float64)
+    cy = np.asarray([np.mean([p[1] for p in line.baseline]) for line in lines], dtype=np.float64)
+    heights = np.asarray([max(2.0, line.heights[0] + line.heights[1]) for line in lines],
+                         dtype=np.float64)
+    out = []
+    for index, line in enumerate(lines[:targets]):
+        height = heights[index]
+        if x1[index] - x0[index] < 4.0 * height:
+            out.append(line)
+            continue
+        distance = np.abs(cy - cy[index])
+        near = np.flatnonzero((distance <= BRIDGE_REACH * height) & (distance > 0.5 * height) &
+                              (x1 > x0[index]) & (x0 < x1[index]) &
+                              (heights >= min_height * height) & (heights <= 1.6 * height))
+        if near.size < 2 * BRIDGE_MIN_SUPPORT:
+            out.append(line)
+            continue
+        above = cy[near] < cy[index]
+        left, right = x0[near], x1[near]
+        low, high = x0[index] + 1.5 * height, x1[index] - 1.5 * height
+        cuts: list[float] = []
+        for end in np.unique(right[(right > low) & (right < high)]):
+            if cuts and end - cuts[-1] < 1.5 * height:
+                continue
+            ends = np.abs(right - end) <= BRIDGE_ALIGN * height
+            starts = (left >= end - 0.2 * height) & (left <= end + BRIDGE_GAP * height)
+            if ends.sum() < BRIDGE_MIN_SUPPORT or starts.sum() < BRIDGE_MIN_SUPPORT:
+                continue
+            support = ends | starts
+            if (support[above].sum() < BRIDGE_MIN_SUPPORT or
+                    support[~above].sum() < BRIDGE_MIN_SUPPORT):
+                one_sided = any(
+                    ends[side].sum() >= BRIDGE_ONE_SIDE_SUPPORT and
+                    starts[side].sum() >= BRIDGE_ONE_SIDE_SUPPORT
+                    for side in (above, ~above))
+                if (ink is None or not one_sided or
+                        height > 1.3 * float(np.median(heights[near]))):
+                    continue
+            crossing = (left < end - height) & (right > end + (BRIDGE_GAP + 1.0) * height)
+            if crossing.sum() * 4 > support.sum():
+                continue
+            cut = _gap_cut(ink, line, float(np.median(right[ends])) - 0.2 * height,
+                           float(np.median(left[starts])) + 0.2 * height)
+            if cut is not None and low < cut < high:
+                cuts.append(cut)
+        out.extend(_cut_line(line, cuts) if cuts else [line])
+    return out
+
+
 def core_maps_to_regions(maps: np.ndarray, page_gray: np.ndarray = None) -> list[Region]:
     values = np.asarray(maps, dtype=np.float32)
     core_mask = values[:, :, 0] > CORE_THRESHOLD
@@ -487,7 +614,8 @@ def core_maps_to_regions(maps: np.ndarray, page_gray: np.ndarray = None) -> list
     separator = np.maximum(values[:, :, 4], 0)
     lines = _merge_line_fragments(
         lines, separator,
-        barriers=[cut[0] for cut in gutter_cuts])
+        barriers=[tuple(cut) for cut in gutter_cuts])
+    lines = _split_bridging_lines(lines, page_ink)
     groups = _cluster_regions(lines, separator,
                               min_x_overlap_fraction=0.3)
     regions = _assemble_regions(groups)

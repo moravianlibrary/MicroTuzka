@@ -21,6 +21,11 @@ cover only what is different and link to the TuzkaOCR documentation for the rest
 
 Use MicroTuzka when the pages are clean print and volume matters. Use TuzkaOCR for
 everything else.
+
+!!! note "Works best on clean scans"
+    MicroTuzka has no contrast correction. On faded, streaked or low-contrast pages it
+    loses lines and can put columns in the wrong reading order. Dense newspaper advert
+    pages are read less reliably than running text.
 ## Quickstart
 
 

@@ -83,7 +83,7 @@ def _line_x_range(ln: TextLine) -> Tuple[int, int]:
 
 def _merge_line_fragments(lines: List[TextLine], sep_map: np.ndarray,
                           gap_factor: float = 1.5, sep_gate: float = 0.2,
-                          barriers: Optional[List[float]] = None) -> List[TextLine]:
+                          barriers: Optional[list] = None) -> List[TextLine]:
     n = len(lines)
     if n < 2:
         return lines
@@ -95,6 +95,8 @@ def _merge_line_fragments(lines: List[TextLine], sep_map: np.ndarray,
         it.append({"ln": ln, "x0": min(xs), "x1": max(xs), "cy": float(np.mean(ys)),
                    "h": max(1.0, ln.heights[0] + ln.heights[1])})
 
+    spans = [(float(item[1]), float(item[2])) if isinstance(item, (tuple, list))
+             else (float(item), float(item)) for item in barriers or ()]
     parent = list(range(n))
 
     def find(a):
@@ -118,8 +120,10 @@ def _merge_line_fragments(lines: List[TextLine], sep_map: np.ndarray,
             gap = hi["x0"] - lo["x1"]
             if gap < -0.5 * h or gap > gap_factor * h:
                 continue
-            if barriers and any(lo["x1"] <= x <= hi["x0"] for x in barriers):
-                continue
+            if spans:
+                seam0, seam1 = min(lo["x1"], hi["x0"]), max(lo["x1"], hi["x0"])
+                if any(start <= seam1 and end >= seam0 for start, end in spans):
+                    continue
             gx0, gx1 = int(min(lo["x1"], hi["x0"])), int(max(lo["x1"], hi["x0"]) + 1)
             cy = int(0.5 * (a["cy"] + b["cy"]))
             ry0, ry1 = max(0, cy - int(0.5 * h)), min(H, cy + int(0.5 * h) + 1)
